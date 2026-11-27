@@ -21,7 +21,7 @@ final class PreviewView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate {
     private let picker = SCContentSharingPicker.shared
     private let preview = PreviewView(frame: .zero)
     private let outputQueue = DispatchQueue(label: "Pippin.capture")
@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SCContentSharingPicker
     private var stream: SCStream?
     private var generation = 0
     private let popover = NSPopover()
+    private var outsideClickMonitor: Any?
     private var statusLabel: NSTextField!
     private var stopButton: NSButton!
     private var sourceAspect: CGFloat = 0
@@ -112,12 +113,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SCContentSharingPicker
         popover.contentViewController = controller
         popover.behavior = .transient
         popover.animates = false
+        popover.delegate = self
     }
 
     @objc private func togglePopover() {
         guard let button = statusItem.button else { return }
         if popover.isShown { popover.performClose(nil) }
-        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        else {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+                self?.popover.performClose(nil)
+            }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            outsideClickMonitor = nil
+        }
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        popover.performClose(nil)
     }
 
     @objc private func chooseWindow() {
