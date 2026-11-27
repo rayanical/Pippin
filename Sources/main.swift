@@ -1,6 +1,55 @@
 import AppKit
 import AVFoundation
 import ScreenCaptureKit
+import SwiftUI
+
+@main struct PippinApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            PippinMenu(delegate: delegate)
+        } label: {
+            Image(systemName: "pip")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+struct PippinMenu: View {
+    @ObservedObject var delegate: AppDelegate
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Pippin").font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Button("Quit") { delegate.quit() }
+                    .buttonStyle(.plain)
+                    .controlSize(.small)
+                    .keyboardShortcut("q")
+            }
+            Text(delegate.status).font(.system(size: 12)).foregroundStyle(.secondary)
+                .padding(.top, 4)
+            HStack(spacing: 8) {
+                Button("Choose Window…") {
+                    dismiss()
+                    delegate.chooseWindow()
+                }
+                .keyboardShortcut(.defaultAction)
+                .frame(maxWidth: .infinity)
+                Button("Stop Viewing") { delegate.stopViewing() }
+                    .disabled(!delegate.canStop)
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(.top, 12)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(width: 300)
+    }
+}
 
 final class PreviewView: NSView {
     let videoLayer = AVSampleBufferDisplayLayer()
@@ -21,18 +70,15 @@ final class PreviewView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject, SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate {
     private let picker = SCContentSharingPicker.shared
     private let preview = PreviewView(frame: .zero)
     private let outputQueue = DispatchQueue(label: "Pippin.capture")
-    private var statusItem: NSStatusItem!
     private var viewer: NSPanel!
     private var stream: SCStream?
     private var generation = 0
-    private let popover = NSPopover()
-    private var outsideClickMonitor: Any?
-    private var statusLabel: NSTextField!
-    private var stopButton: NSButton!
+    @Published private(set) var status = "No window selected"
+    @Published private(set) var canStop = false
     private var sourceAspect: CGFloat = 0
     private var captureConfiguration: SCStreamConfiguration?
     private var updatingConfiguration = false
@@ -40,7 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCC
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         makeViewer()
-        makeMenu()
         var configuration = SCContentSharingPickerConfiguration()
         configuration.allowedPickerModes = [.singleWindow]
         configuration.excludedBundleIDs = [Bundle.main.bundleIdentifier].compactMap { $0 }
@@ -66,98 +111,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCC
         viewer.isMovableByWindowBackground = true
     }
 
-    private func makeMenu() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "pip", accessibilityDescription: "Pippin")
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(togglePopover)
-
-        let controller = NSViewController()
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 112))
-        let title = NSTextField(labelWithString: "Pippin")
-        title.font = .systemFont(ofSize: 16, weight: .semibold)
-        statusLabel = NSTextField(labelWithString: "No window selected")
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.font = .systemFont(ofSize: 12)
-        let choose = NSButton(title: "Choose Window…", target: self, action: #selector(chooseWindow))
-        choose.bezelStyle = .rounded
-        choose.keyEquivalent = "\r"
-        stopButton = NSButton(title: "Stop Viewing", target: self, action: #selector(stopViewing))
-        stopButton.bezelStyle = .rounded
-        stopButton.isEnabled = false
-        let quit = NSButton(title: "Quit", target: self, action: #selector(quit))
-        quit.bezelStyle = .inline
-        quit.controlSize = .small
-        quit.keyEquivalent = "q"
-        for view in [title, statusLabel!, choose, stopButton!, quit] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
-            title.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
-            quit.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-            quit.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
-            statusLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 4),
-            statusLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -18),
-            choose.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12),
-            choose.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            stopButton.leadingAnchor.constraint(equalTo: choose.trailingAnchor, constant: 8),
-            stopButton.topAnchor.constraint(equalTo: choose.topAnchor),
-            stopButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
-            stopButton.widthAnchor.constraint(equalTo: choose.widthAnchor),
-            choose.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16)
-        ])
-        controller.view = container
-        popover.contentViewController = controller
-        popover.behavior = .transient
-        popover.animates = false
-        popover.delegate = self
-    }
-
-    @objc private func togglePopover() {
-        guard let button = statusItem.button else { return }
-        if popover.isShown { popover.performClose(nil) }
-        else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-                self?.popover.performClose(nil)
-            }
-        }
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        if let monitor = outsideClickMonitor {
-            NSEvent.removeMonitor(monitor)
-            outsideClickMonitor = nil
-        }
-    }
-
-    func applicationDidResignActive(_ notification: Notification) {
-        popover.performClose(nil)
-    }
-
-    @objc private func chooseWindow() {
-        popover.performClose(nil)
+    func chooseWindow() {
         picker.present(using: .window)
     }
 
-    @objc private func stopViewing() {
+    func stopViewing() {
         generation += 1
         let old = stream
         stream = nil
         viewer.orderOut(nil)
         preview.videoLayer.flushAndRemoveImage()
-        stopButton.isEnabled = false
-        statusLabel.stringValue = "No window selected"
+        canStop = false
+        status = "No window selected"
         sourceAspect = 0
         captureConfiguration = nil
         updatingConfiguration = false
         if let old { Task { try? await old.stopCapture() } }
     }
 
-    @objc private func quit() {
+    func quit() {
         stopViewing()
         NSApp.terminate(nil)
     }
@@ -183,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCC
         let config = SCStreamConfiguration()
         let size = filter.contentRect.size
         setPreviewAspect(size, initial: true)
-        statusLabel.stringValue = "Connecting…"
+        status = "Connecting…"
         let scale = CGFloat(filter.pointPixelScale)
         // A modest capture size keeps the small viewer efficient while preserving aspect ratio.
         let maxDimension: CGFloat = 1920
@@ -205,8 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCC
                         try? await newStream.stopCapture()
                         return
                     }
-                    self.stopButton.isEnabled = true
-                    self.statusLabel.stringValue = "Viewing window"
+                    self.canStop = true
+                    self.status = "Viewing window"
                     self.viewer.orderFrontRegardless()
                 } catch {
                     guard self.generation == currentGeneration else { return }
@@ -273,8 +245,3 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SCC
         alert.runModal()
     }
 }
-
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()

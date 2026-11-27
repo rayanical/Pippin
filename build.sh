@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 APP="${1:-$PWD/build/Pippin.app}"
 mkdir -p "$APP/Contents/MacOS" "$PWD/build/module-cache"
-swiftc -module-cache-path "$PWD/build/module-cache" -swift-version 5 -O -target "$(uname -m)-apple-macos14.0" Sources/main.swift -o "$APP/Contents/MacOS/Pippin" -framework AppKit -framework AVFoundation -framework ScreenCaptureKit
+swiftc -parse-as-library -module-cache-path "$PWD/build/module-cache" -swift-version 5 -O -target "$(uname -m)-apple-macos14.0" Sources/main.swift -o "$APP/Contents/MacOS/Pippin" -framework AppKit -framework AVFoundation -framework ScreenCaptureKit
 ICONSET="$PWD/build/AppIcon.iconset"
 mkdir -p "$ICONSET" "$APP/Contents/Resources"
 for size in 16 32 128 256 512; do
